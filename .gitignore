@@ -19,3 +19,4 @@ docs/verify/
 samples/
 __pycache__/
 .tools/
+backup/

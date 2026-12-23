@@ -18,6 +18,11 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (intent?.action == PerfBench.ACTION) {
+            val uri = intent.data
+            if (uri != null) PerfBench.run(this, uri)
+            return
+        }
         enableEdgeToEdge()
         handleIntent(intent)
         val app = application
@@ -49,6 +54,7 @@ class MainActivity : ComponentActivity() {
             if (type.startsWith("video/")) {
                 val uri = IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
                     ?: intent.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.uri
+                    ?: intent.data
                 if (uri != null) sharedUri.value = uri
             }
         }

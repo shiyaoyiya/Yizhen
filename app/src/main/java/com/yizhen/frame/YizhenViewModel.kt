@@ -22,6 +22,7 @@ import com.yizhen.frame.model.SnackEvent
 import com.yizhen.frame.model.VideoInfo
 import com.yizhen.frame.session.FrameSession
 import com.yizhen.frame.util.FileNames
+import com.yizhen.frame.util.PerfLog
 import com.yizhen.frame.util.TimeCodes
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -46,9 +47,11 @@ class YizhenViewModel(private val app: Application) : AndroidViewModel(app) {
         errorMessage = null
         openJob?.cancel()
         openJob = viewModelScope.launch {
+            val t0 = System.nanoTime()
             val result = withContext(Dispatchers.IO) {
                 runCatching { VideoProbe.probe(app, uri) }
             }
+            PerfLog.i("probe total=${PerfLog.msSince(t0)}ms ok=${result.isSuccess}")
             opening = false
             result.onSuccess { info -> startSession(info) }
                 .onFailure { t ->
@@ -70,27 +73,44 @@ class YizhenViewModel(private val app: Application) : AndroidViewModel(app) {
         s.release()
     }
 
-    fun step(delta: Int) = session?.step(delta)
+    fun stepSeconds(deltaSec: Int) = session?.stepSeconds(deltaSec)
 
     fun setFrame(index: Int) = session?.seekToFrame(index)
 
-fun setScrubbing(active: Boolean) = session?.updateScrubbing(active)
+    fun setScrubbing(active: Boolean) = session?.updateScrubbing(active)
 
     fun save(spec: FrameSpec) {
         val s = session ?: return
         if (s.savingSpec != null) return
-        val index = s.frameIndex
-        val pts = s.info.framePtsUs.getOrNull(index) ?: return
         s.savingSpec = spec
+        // 保存最高优先级：暂停预览/胶片轴解码和预热解码
+        s.changeExportBusy(true)
         viewModelScope.launch {
+            val tSave = System.nanoTime()
+            var exportMs = 0L
+            var indexWaitMs = 0L
             val result = withContext(Dispatchers.IO) {
                 runCatching {
-                    val stamp = TimeCodes.fileStamp(s.info, index)
-                    val timecode = TimeCodes.display(s.info, index)
-                    val jpeg = FrameExporter.exportJpeg(app, s.info, pts, spec, 95)
-                    val baseName = FileNames.build(s.info.displayName, stamp, spec)
+                    // 索引就绪前按时间戳定位的帧号可能被重映射：等待精确索引就绪后再取当前帧
+                    val tIdx = System.nanoTime()
+                    s.awaitIndexReady()
+                    indexWaitMs = PerfLog.msSince(tIdx)
+                    val index = withContext(Dispatchers.Main.immediate) { s.frameIndex }
+                    val info = s.info
+                    val pts = info.framePtsUs.getOrNull(index) ?: 0L
+                    val stamp = TimeCodes.fileStamp(info, index)
+                    val timecode = TimeCodes.display(info, index)
+                    val tExport = System.nanoTime()
+                    val jpeg = s.exportJpeg(pts, spec, 95)
+                    exportMs = PerfLog.msSince(tExport)
+                    val tSaveFile = System.nanoTime()
+                    val baseName = FileNames.build(info.displayName, stamp, spec)
                     val saved = FrameSaver.saveJpeg(app, jpeg.bytes, baseName)
-                    val thumb = FrameSaver.decodeSampled(app, saved.uri, 240)
+                    val saveFileMs = PerfLog.msSince(tSaveFile)
+                    val tThumb = System.nanoTime()
+                    // 缩略图直接从导出 JPEG 字节在内存里采样解码，不再回读相册文件
+                    val thumb = FrameSaver.decodeSampledBytes(jpeg.bytes, 240)
+                    PerfLog.i("save spec=${spec.label} indexWait=${indexWaitMs}ms export=${exportMs}ms saveFile=${saveFileMs}ms thumb=${PerfLog.msSince(tThumb)}ms bytes=${jpeg.bytes.size} engine=${jpeg.engine}")
                     CaptureItem(
                         id = System.nanoTime(),
                         uri = saved.uri,
@@ -104,6 +124,8 @@ fun setScrubbing(active: Boolean) = session?.updateScrubbing(active)
                 }
             }
             s.savingSpec = null
+            s.changeExportBusy(false)
+            PerfLog.i("save total=${PerfLog.msSince(tSave)}ms export=${exportMs}ms spec=${spec.label}")
             result.onSuccess { item ->
                 if (session === s) {
                     s.captures.add(0, item)

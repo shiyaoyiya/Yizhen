@@ -11,6 +11,18 @@ enum class FrameSpec(val label: String, val fileTag: String) {
 
 data class OutputSize(val width: Int, val height: Int)
 
+/**
+ * 当前视频的帧时间轴。
+ * 进入页面时先放一份按帧率/时长估算的时间轴，后台扫描完成后整体替换为精确 PTS 数组；
+ * 用 volatile 引用替换，避免改动正在读取旧数组的后台解码任务。
+ */
+class FrameTimeline(ptsUs: LongArray) {
+    @Volatile
+    var ptsUs: LongArray = ptsUs
+
+    val count: Int get() = ptsUs.size
+}
+
 data class VideoInfo(
     val uri: Uri,
     val displayName: String,
@@ -24,16 +36,18 @@ data class VideoInfo(
     val displayHeight: Int,
     val fps: Double,
     val nominalFps: Float,
-    val frameCount: Int,
     val durationUs: Long,
     val bitrateBps: Long,
     val hdrLabel: String,
     val isHdr: Boolean,
     val colorTransfer: Int,
-    val framePtsUs: LongArray,
+    val timeline: FrameTimeline,
     val fileSizeBytes: Long,
     val trackIndex: Int,
-)
+) {
+    val framePtsUs: LongArray get() = timeline.ptsUs
+    val frameCount: Int get() = timeline.count
+}
 
 object OutputSizes {
     /**

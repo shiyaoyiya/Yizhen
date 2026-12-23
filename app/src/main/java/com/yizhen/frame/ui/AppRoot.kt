@@ -3,6 +3,7 @@ package com.yizhen.frame.ui
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -87,6 +88,15 @@ fun YizhenApp(vm: YizhenViewModel) {
         vm.dismissSnack(ev.id)
     }
 
+    // 系统返回：在取帧工作台时回到选择视频页，而不是直接退出应用；在选择页时保持默认退出行为
+    BackHandler(enabled = vm.session != null) {
+        when {
+            vm.viewingCapture != null -> vm.viewingCapture = null
+            vm.errorMessage != null -> vm.errorMessage = null
+            else -> vm.closeSession()
+        }
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -104,7 +114,7 @@ fun YizhenApp(vm: YizhenViewModel) {
             WorkspaceScreen(
                 session = session,
                 onBack = { vm.closeSession() },
-                onStep = { vm.step(it) },
+                onStep = { vm.stepSeconds(it) },
                 onSeek = { vm.setFrame(it) },
                 onScrub = { vm.setScrubbing(it) },
                 onSave = requestSave,

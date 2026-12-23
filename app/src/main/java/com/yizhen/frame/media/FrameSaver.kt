@@ -93,6 +93,25 @@ object FrameSaver {
         }
     }
 
+    /** 直接从刚导出的 JPEG 字节采样解码缩略图，不再从相册回读一遍文件。 */
+    fun decodeSampledBytes(bytes: ByteArray, maxDim: Int): Bitmap? {
+        return try {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+            val longest = maxOf(bounds.outWidth, bounds.outHeight)
+            if (longest <= 0) return null
+            var sample = 1
+            while (longest / (sample * 2) >= maxDim) sample *= 2
+            val opts = BitmapFactory.Options().apply {
+                inSampleSize = sample
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
     /** 按需采样解码相册中的 JPEG，用于托盘缩略图 / 大图查看，避免整张 8K 位图进内存。 */
     fun decodeSampled(context: Context, uri: Uri, maxDim: Int): Bitmap? {
         return try {

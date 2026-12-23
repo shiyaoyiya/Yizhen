@@ -88,6 +88,7 @@ fun WorkspaceScreen(
     val info = session.info
     val frameCount = session.frameCount
     val frameIndex = session.frameIndex
+    val indexReady = session.indexReady
     val savingSpec = session.savingSpec
     val context = LocalContext.current
 
@@ -318,7 +319,7 @@ fun WorkspaceScreen(
 
                 Spacer(Modifier.height(8.dp))
 
-                // 时间码 + ±1 帧步进
+                // 时间码 + ±1 秒步进
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text(
@@ -329,13 +330,13 @@ fun WorkspaceScreen(
                             color = MaterialTheme.colorScheme.onSurface,
                         )
                         Text(
-                            text = "第 ${frameIndex + 1} 帧 / 共 $frameCount 帧",
+                            text = if (indexReady) "第 ${frameIndex + 1} 帧 / 共 $frameCount 帧" else "正在统计帧数…",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                     HoldRepeatButton(
-                        text = "-1 帧",
+                        text = "1 秒",
                         iconRes = R.drawable.ic_remove,
                         enabled = frameIndex > 0 && savingSpec == null,
                         onTrigger = { onStep(-1) },
@@ -348,7 +349,7 @@ fun WorkspaceScreen(
                     )
                     Spacer(Modifier.width(8.dp))
                     HoldRepeatButton(
-                        text = "+1 帧",
+                        text = "1 秒",
                         iconRes = R.drawable.ic_add,
                         enabled = frameIndex < frameCount - 1 && savingSpec == null,
                         onTrigger = { onStep(1) },
@@ -516,7 +517,7 @@ private fun FilmstripRow(
     val visualCenter = remember(frameCount) { mutableFloatStateOf(frameIndex.toFloat()) }
     val dragging = remember { mutableStateOf(false) }
 
-    // 外部换帧（±1 帧、跳帧）时，胶片条跟着把选中帧送回正中游标下
+    // 外部换帧（±1 秒、跳帧）时，胶片条跟着把选中帧送回正中游标下
     LaunchedEffect(frameIndex, frameCount) {
         if (!dragging.value) visualCenter.floatValue = frameIndex.toFloat()
     }

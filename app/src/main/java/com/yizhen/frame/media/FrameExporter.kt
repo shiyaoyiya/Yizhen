@@ -22,6 +22,7 @@ import android.os.SystemClock
 import com.yizhen.frame.model.FrameSpec
 import com.yizhen.frame.model.OutputSizes
 import com.yizhen.frame.model.VideoInfo
+import com.yizhen.frame.util.PerfLog
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.nio.ByteBuffer
@@ -122,15 +123,22 @@ object FrameExporter {
         // 或硬件位图转软件位图失败（返回 null），此时进入通路 B。
         try {
             val native = decodeOnce(context, info, targetPtsUs, decW, decH, quality, PixelFormat.RGBA_8888)
-            return fitToTarget(native, targetW, targetH, quality)
+            val tScale = System.nanoTime()
+            val result = fitToTarget(native, targetW, targetH, quality)
+            PerfLog.i("export path=surfaceRGBA target=${targetW}x$targetH fit=${PerfLog.msSince(tScale)}ms")
+            return result
         } catch (t: Throwable) {
             android.util.Log.w("YizhenExport", "surface RGBA failed: ${describe(t)}", t)
+            PerfLog.i("export path=surfaceRGBA failed: ${describe(t)}")
             lastError = t
         }
         // 通路 B：MediaCodec 字节缓冲直出（不经 Surface/ImageReader），getOutputImage 拿 CPU 可读的 YUV 平面。
         try {
             val native = decodeBufferOnce(context, info, targetPtsUs, info.rotationDegrees, quality)
-            return fitToTarget(native, targetW, targetH, quality)
+            val tScale = System.nanoTime()
+            val result = fitToTarget(native, targetW, targetH, quality)
+            PerfLog.i("export path=bufferYUV target=${targetW}x$targetH fit=${PerfLog.msSince(tScale)}ms")
+            return result
         } catch (t: Throwable) {
             android.util.Log.w("YizhenExport", "buffer YUV failed: ${describe(t)}", t)
             lastError = t
@@ -146,9 +154,12 @@ object FrameExporter {
         var codec: MediaCodec? = null
         var image: Image? = null
         var outIdxHeld = -1
+        val tBufferStart = System.nanoTime()
+        var tDecoded = 0L
+        var tConverted = 0L
         try {
             extractor = MediaExtractor()
-            extractor.setDataSource(context, info.uri, null)
+            extractor.setVideoSource(context, info.uri)
             extractor.selectTrack(info.trackIndex)
             val format = extractor.getTrackFormat(info.trackIndex)
             codec = MediaCodec.createDecoderByType(info.trackMime)
@@ -197,6 +208,8 @@ object FrameExporter {
                 }
             }
             if (outIdxHeld < 0) throw IOException("解码超时（30 秒）")
+            val tImage = System.nanoTime()
+            tDecoded = (tImage - tBufferStart) / 1_000_000L
             image = codec.getOutputImage(outIdxHeld)
             if (image == null) throw IOException("解码器未提供可读的 YUV 输出图像")
             val outFormat = try { codec.outputFormat } catch (_: Throwable) { null }
@@ -204,6 +217,8 @@ object FrameExporter {
             val decH = if (info.encodedHeight > 0) info.encodedHeight else info.displayHeight
             val color = YuvColorInfo.from(outFormat, format, decW, decH)
             val result = yuvImageToJpeg(image, rotation, quality, color)
+            tConverted = (System.nanoTime() - tImage) / 1_000_000L
+            PerfLog.i("bufferStage decode+init=${tDecoded}ms convertJpeg=${tConverted}ms rot=$rotation std=${color.standard} full=${color.fullRange}")
             return result.copy(engine = if (info.isHdr) "硬件解码·缓冲·HDR直通" else "硬件解码·缓冲")
         } finally {
             try { image?.close() } catch (_: Throwable) {}
@@ -252,7 +267,7 @@ object FrameExporter {
         var image: Image? = null
         try {
             extractor = MediaExtractor()
-            extractor.setDataSource(context, info.uri, null)
+            extractor.setVideoSource(context, info.uri)
             extractor.selectTrack(info.trackIndex)
             val format = extractor.getTrackFormat(info.trackIndex)
             reader = if (Build.VERSION.SDK_INT >= 29) {
@@ -284,7 +299,10 @@ object FrameExporter {
                     false
                 }
             }
+            val tDecodeStart = System.nanoTime()
             image = decodeTargetFrame(extractor, codec, reader, targetPtsUs)
+            val tDecodedMs = PerfLog.msSince(tDecodeStart)
+            val tConvert = System.nanoTime()
 
             val rotation = info.rotationDegrees
             val outFormat = try { codec?.outputFormat } catch (_: Throwable) { null }
@@ -294,6 +312,7 @@ object FrameExporter {
                 PixelFormat.RGBA_8888, PixelFormat.RGBX_8888, PixelFormat.RGB_888 -> rgbaImageToJpeg(image, rotation, quality)
                 else -> throw IOException("解码器输出了未知像素格式: ${image.format}")
             }
+            PerfLog.i("surfaceStage decode=$tDecodedMs" + "ms convertJpeg=${PerfLog.msSince(tConvert)}ms fmt=${image.format}")
             val engine = buildString {
                 append(if (readerFormat == ImageFormat.YUV_420_888) "硬件解码·YUV" else "硬件解码·RGBA")
                 if (info.isHdr) append(if (toneMapped) "·色调映射" else "·HDR直通")
@@ -644,7 +663,7 @@ object FrameExporter {
     ): JpegResult {
         val mmr = MediaMetadataRetriever()
         try {
-            mmr.setDataSource(context, info.uri)
+            mmr.setVideoSource(context, info.uri)
             var bmp = mmr.getFrameAtTime(ptsUs, MediaMetadataRetriever.OPTION_CLOSEST) ?: throw IOException("系统取帧返回空")
             val rot = info.rotationDegrees
             // 部分设备返回的位图未按旋转元数据转正：按方向差异手动旋转
